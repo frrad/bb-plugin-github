@@ -470,14 +470,15 @@ function requireRepoName(value: string | undefined): string | undefined {
   return value;
 }
 
+const pageInfoSchema = z.object({
+  hasNextPage: z.boolean(),
+  endCursor: z.string().nullable(),
+});
 const reviewConnectionSchema = z.object({
   nodes: z
     .array(z.object({ author: z.object({ login: z.string() }).nullable() }))
     .max(100),
-  pageInfo: z.object({
-    hasNextPage: z.boolean(),
-    endCursor: z.string().nullable(),
-  }),
+  pageInfo: pageInfoSchema,
 });
 const listNodeSchema = z.object({
   number: itemNumberSchema,
@@ -511,6 +512,7 @@ const repositoryListsSchema = z.object({
           .max(CLOSED_ISSUE_PAGE),
       }),
       openPrs: z.object({
+        pageInfo: pageInfoSchema,
         nodes: z
           .array(
             listNodeSchema.extend({
@@ -560,6 +562,7 @@ const repositoryListsQuery = `query RepositoryLists($owner: String!, $name: Stri
       nodes { ${listFields} }
     }
     openPrs: pullRequests(first: ${PR_PAGE}, states: [OPEN], orderBy: {field: CREATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
       nodes { ${listFields} isDraft reviewDecision ${reviewFields} }
     }
     closedPrs: pullRequests(first: ${CLOSED_PR_PAGE}, states: [CLOSED, MERGED], orderBy: {field: CREATED_AT, direction: DESC}) {
@@ -589,6 +592,46 @@ async function fetchRepoItems(
     data: { repository },
   } = repositoryListsSchema.parse(JSON.parse(raw));
   // Fetch overflow pages before replacing any rows, so failures keep the old cache intact.
+  let openPrPage = repository.openPrs;
+  const openPrCursors = new Set<string>();
+  while (openPrPage.pageInfo.hasNextPage) {
+    const cursor = openPrPage.pageInfo.endCursor;
+    if (!cursor || openPrCursors.has(cursor))
+      throw new Error("Invalid open PR pagination cursor");
+    openPrCursors.add(cursor);
+    const nextRaw = await gh([
+      "api",
+      "graphql",
+      "--hostname",
+      GH_HOST,
+      "-f",
+      `query=query OpenPullRequests($owner: String!, $name: String!, $cursor: String!) {
+        repository(owner: $owner, name: $name) {
+          openPrs: pullRequests(first: ${PR_PAGE}, after: $cursor, states: [OPEN], orderBy: {field: CREATED_AT, direction: DESC}) {
+            pageInfo { hasNextPage endCursor }
+            nodes { ${listFields} isDraft reviewDecision ${reviewFields} }
+          }
+        }
+      }`,
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `name=${name}`,
+      "-f",
+      `cursor=${cursor}`,
+    ]);
+    const next = repositoryListsSchema
+      .extend({
+        data: z.object({
+          repository: repositoryListsSchema.shape.data.shape.repository.pick({
+            openPrs: true,
+          }),
+        }),
+      })
+      .parse(JSON.parse(nextRaw));
+    openPrPage = next.data.repository.openPrs;
+    repository.openPrs.nodes.push(...openPrPage.nodes);
+  }
   for (const entry of [
     ...repository.openPrs.nodes,
     ...repository.closedPrs.nodes,

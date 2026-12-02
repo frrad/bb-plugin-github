@@ -58,7 +58,10 @@ beforeEach(() => {
         hasIssuesEnabled: true,
         openIssues: { nodes: openIssue },
         closedIssues: { nodes: [] },
-        openPrs: { nodes: openPull },
+        openPrs: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: openPull,
+        },
         closedPrs: { nodes: [] },
       },
     },

@@ -32,7 +32,13 @@ vi.mock("@get-bb/plugin-sdk/process", () => ({
               hasIssuesEnabled: true,
               openIssues: { nodes: [] },
               closedIssues: { nodes: [] },
-              openPrs: { nodes: [] },
+              openPrs: {
+                pageInfo: {
+                  hasNextPage: false,
+                  endCursor: null,
+                },
+                nodes: [],
+              },
               closedPrs: { nodes: [] },
             },
           },

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import plugin, { githubRpcContract } from "./server";
+import { matchesQuery, parseQuery } from "./app-logic";
 
 const fake = vi.hoisted(() => ({
   responses: new Map<string, string | Error>(),
@@ -54,7 +55,10 @@ function repository() {
     hasIssuesEnabled: true,
     openIssues: { nodes: [node(1)] },
     closedIssues: { nodes: [node(2, "CLOSED")] },
-    openPrs: { nodes: [node(3)] },
+    openPrs: {
+      pageInfo: { hasNextPage: false, endCursor: null as string | null },
+      nodes: [node(3)],
+    },
     closedPrs: { nodes: [node(4, "CLOSED"), node(5, "MERGED")] },
   };
 }
@@ -121,7 +125,102 @@ it("maps all four lists into SQLite and preserves closed/merged filtering", asyn
     ],
   });
   expect(fake.calls.filter((args) => args[1] === "graphql")).toHaveLength(1);
+  expect(fake.calls.find(args => args[1] === "graphql")!.join(" ")).toContain(
+    "openPrs: pullRequests(first: 50, states: [OPEN], orderBy: {field: CREATED_AT, direction: DESC}) {\n      pageInfo { hasNextPage endCursor }",
+  );
 });
+
+it("includes reviewed PRs beyond the first 50 and follows every open PR page", async () => {
+  const repo = repository();
+  repo.openPrs = {
+    nodes: Array.from({ length: 50 }, (_, i) => node(100 + i)),
+    pageInfo: { hasNextPage: true, endCursor: "pulls-2" },
+  };
+  fake.responses.set("one", response(repo));
+  const older = node(99);
+  older.reviews.nodes = [{ author: { login: "alice" } }];
+  fake.responses.set(
+    "one:pulls-2",
+    JSON.stringify({
+      data: {
+        repository: {
+          openPrs: {
+            nodes: [older],
+            pageInfo: { hasNextPage: true, endCursor: "pulls-3" },
+          },
+        },
+      },
+    }),
+  );
+  fake.responses.set(
+    "one:pulls-3",
+    JSON.stringify({
+      data: {
+        repository: {
+          openPrs: {
+            nodes: [node(98)],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      },
+    }),
+  );
+  const { harness } = await start();
+  await harness.behavior.callRpc("refresh");
+  const { items } = githubRpcContract.listItems.output.parse(
+    await harness.behavior.callRpc("listItems", { kind: "pr", state: "open" }),
+  );
+  expect(items).toHaveLength(52);
+  expect(
+    items.filter((item) =>
+      matchesQuery(item, parseQuery("reviewed-by:@me"), "alice"),
+    ),
+  ).toMatchObject([{ number: 99, reviewedBy: ["alice"] }]);
+  expect(
+    fake.calls.filter((args) =>
+      args.some((arg) => arg.startsWith("query=query OpenPullRequests")),
+    ),
+  ).toHaveLength(2);
+});
+
+it.each(["failed page", "missing cursor", "repeated cursor", "GraphQL error"])(
+  "retains the cache after an incomplete open PR sync: %s",
+  async (failure) => {
+    fake.responses.set("one", response());
+    const { harness } = await start();
+    await harness.behavior.callRpc("refresh");
+    const before = await harness.behavior.callRpc("listItems", {});
+    const repo = repository();
+    repo.openPrs.pageInfo = {
+      hasNextPage: true,
+      endCursor: failure === "missing cursor" ? null : "pulls-2",
+    };
+    fake.responses.set("one", response(repo));
+    fake.responses.set(
+      "one:pulls-2",
+      failure === "failed page"
+        ? new Error("offline")
+        : JSON.stringify({
+            data: {
+              repository: {
+                openPrs: {
+                  nodes: [node(99)],
+                  pageInfo: {
+                    hasNextPage: failure === "repeated cursor",
+                    endCursor: "pulls-2",
+                  },
+                },
+              },
+            },
+            ...(failure === "GraphQL error"
+              ? { errors: [{ message: "partial response" }] }
+              : {}),
+          }),
+    );
+    await expect(harness.behavior.callRpc("refresh")).rejects.toThrow();
+    expect(await harness.behavior.callRpc("listItems", {})).toEqual(before);
+  },
+);
 
 it("persists all reviewer pages, deduplicates logins, and publishes reviewer-only changes", async () => {
   const repo = repository();
@@ -206,6 +305,7 @@ it("accepts deleted authors and empty connections, discards disabled issues, and
     ...repository(),
     hasIssuesEnabled: false,
     openPrs: {
+      pageInfo: { hasNextPage: false, endCursor: null as string | null },
       nodes: [
         {
           ...node(3),
@@ -231,7 +331,10 @@ it("accepts deleted authors and empty connections, discards disabled issues, and
       hasIssuesEnabled: true,
       openIssues: { nodes: [] },
       closedIssues: { nodes: [] },
-      openPrs: { nodes: [] },
+      openPrs: {
+        pageInfo: { hasNextPage: false, endCursor: null as string | null },
+        nodes: [],
+      },
       closedPrs: { nodes: [] },
     }),
   );

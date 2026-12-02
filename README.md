@@ -97,11 +97,11 @@ bb plugin reload github-fred
 
 A background service refreshes immediately on startup, then waits 15 minutes
 after each completed sync. Each tracked repository uses one bounded `gh api graphql`
-request per sweep, plus overflow pages for comments and reviews, using the existing GitHub CLI authentication. Two repositories
+request per sweep, plus overflow pages for open PRs, comments and reviews, using the existing GitHub CLI authentication. Two repositories
 are fetched concurrently, respecting BB's GitHub process limit. Refresh requests
 share an active sweep, and the refresh button shows completed/total repositories
 and any failed repository count. Failed repositories keep their cached rows. It fetches
-100 open and 50 closed issues, plus 50 open and 30 closed or merged PRs,
+100 open and 50 closed issues, plus all open and 30 closed or merged PRs,
 ordered by creation time descending. Labels and assignees are each limited to
 100 per item, matching the previous list commands. Repositories with Issues
 disabled still sync PRs. Failed or incomplete repository responses retain that
